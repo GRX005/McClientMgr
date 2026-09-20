@@ -49,9 +49,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let client = getWebClient();
+    let verList = DlMgr::getVersionList(&client).await?;
     let url = loop {
         let ver = utils::getVer()?;
-        if let Some(v) = DlMgr::getVersionInfo(&client, ver).await {
+        if let Some(v) = DlMgr::extractVersionInfo(&verList, ver) {
             break v;
         }
         println!("Invalid version.");

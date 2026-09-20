@@ -30,17 +30,18 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-pub async fn getVersionInfo(client: &Client, mut ver:String) ->Option<String> {
-    let json: Value = client
-        .get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
-        .send().await.unwrap()
-        .json().await.unwrap();
+pub async fn getVersionList(client: &Client) -> Result<Value> {
+    let verList: Value = client.get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
+        .send().await?.error_for_status()?.json().await?;
+    Ok(verList)
+}
 
+pub fn extractVersionInfo(verList: &Value, mut ver:String) ->Option<String> {
     if ver.is_empty() {
-        ver = json["latest"]["release"].as_str()?.to_string();
+        ver = verList["latest"]["release"].as_str()?.to_string();
     }
 
-    let dlUrl = json["versions"]
+    let dlUrl = verList["versions"]
         .as_array()?
         .iter()
         .find(|v| v["id"] == ver)?
@@ -53,7 +54,7 @@ pub async fn getVersionInfo(client: &Client, mut ver:String) ->Option<String> {
 pub async fn getAndHandleInfo(client: &Client, url: String) -> Result<()> {
     let json: Value = client
         .get(url)
-        .send().await?
+        .send().await?.error_for_status()?
         .json().await?;
 
     let mut downloaders:Vec<JoinHandle<Result<()>>> = Vec::new();
@@ -92,7 +93,7 @@ pub async fn getAndHandleInfo(client: &Client, url: String) -> Result<()> {
 pub async fn dlFile(client: Client, url: String, ft: FileType, semaphore: Arc<Semaphore>, pb: ProgressBar) -> Result<()> {
     let _permit = semaphore.acquire().await?;
 
-    let mut response = client.get(&url).send().await?;
+    let mut response = client.get(&url).send().await?.error_for_status()?;
     let raw_filename = url.rsplit('/').next().unwrap_or("file");
     let mut path = PathBuf::new();
 
