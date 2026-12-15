@@ -18,17 +18,28 @@
     along with this program. If not, see <https://www.gnu.org/licenses/>.
 */
 
+use crate::utils;
 use crate::utils::getLibraries;
-use crate::{FileType, utils};
 use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
 use reqwest::Client;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
+
+#[derive(PartialEq)]
+pub enum FileType {
+    Lib,
+    Asset,
+    AssetIndex,
+    Mc(String)
+}
+
+pub type DlHandles = Vec<JoinHandle<Result<()>>>;
 
 pub async fn getVersionList(client: &Client) -> Result<Value> {
     let verList: Value = client.get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
@@ -51,15 +62,15 @@ pub fn extractVersionInfo(verList: &Value, mut ver:String) ->Option<String> {
     Some(dlUrl)
 }
 
-pub async fn getAndHandleInfo(client: &Client, url: String) -> Result<()> {
+pub async fn getAndHandleInfo(client: Client, url: String) -> Result<()> {
     let json: Value = client
         .get(url)
         .send().await?.error_for_status()?
         .json().await?;
 
-    let mut downloaders:Vec<JoinHandle<Result<()>>> = Vec::new();
+    let mut downloaders: DlHandles = Vec::new();
 
-    let semaphore = Arc::new(Semaphore::new(50));
+    let semaphore = Arc::new(Semaphore::new(64));
     let pb = ProgressBar::new(0);
     pb.set_style(ProgressStyle::with_template(
         "{msg} [{bar:40.green/blue}] {bytes:>7}/{total_bytes:7} ({bytes_per_sec}) [{elapsed}]"
@@ -73,14 +84,14 @@ pub async fn getAndHandleInfo(client: &Client, url: String) -> Result<()> {
     pb.inc_length(clientSize);
     downloaders.push(tokio::spawn(dlFile(client.clone(), mcClientUrl, FileType::Mc(version), semaphore.clone(), pb.clone())));
 
-    getLibraries(client.clone(),&mut downloaders, semaphore.clone(), pb.clone(), &json);
+    getLibraries(&client,&mut downloaders, &semaphore, &pb, &json);
 
     let assetsIndexUrl = json["assetIndex"]["url"].as_str().unwrap().to_string();
     let indexSize = json["assetIndex"]["size"].as_u64().unwrap_or(0);
 
     pb.inc_length(indexSize);
     dlFile(client.clone(), assetsIndexUrl, FileType::AssetIndex, semaphore.clone(), pb.clone()).await?;
-    utils::getAssets(client.clone(),&mut downloaders, semaphore.clone(), pb.clone()).await?;
+    utils::getAssets(&client, &mut downloaders, &semaphore.clone(), &pb.clone()).await?;
 
     for dl in downloaders {
         dl.await??;
@@ -92,8 +103,8 @@ pub async fn getAndHandleInfo(client: &Client, url: String) -> Result<()> {
 
 pub async fn dlFile(client: Client, url: String, ft: FileType, semaphore: Arc<Semaphore>, pb: ProgressBar) -> Result<()> {
     let _permit = semaphore.acquire().await?;
-
     let mut response = client.get(&url).send().await?.error_for_status()?;
+
     let raw_filename = url.rsplit('/').next().unwrap_or("file");
     let mut path = PathBuf::new();
 
@@ -120,11 +131,12 @@ pub async fn dlFile(client: Client, url: String, ft: FileType, semaphore: Arc<Se
         }
     }
 
-    let mut file = tokio::fs::File::create(path).await?;
+    let mut file = File::create(path).await?;
 
     while let Some(chunk) = response.chunk().await? {
         file.write_all(&chunk).await?;
         pb.inc(chunk.len() as u64);
     }
+    file.flush().await?;
     Ok(())
 }

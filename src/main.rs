@@ -29,38 +29,24 @@ use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 use uuid::Uuid;
-
-#[derive(PartialEq)]
-pub enum FileType {
-    Lib,
-    Asset,
-    AssetIndex,
-    Mc(String)
-}
 const VERSION:&str = env!("CARGO_PKG_VERSION");
+const NAME:&str = env!("CARGO_PKG_NAME");
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     println!("Minecraft Client Manager v{}", VERSION);
     //tempDel();
     if let Some(clientName) = getMcClient() {
-        launchGame(clientName)?;
-        return Ok(())
+        return launchGame(clientName);
     }
 
     let client = getWebClient();
     let verList = DlMgr::getVersionList(&client).await?;
-    let url = loop {
-        let ver = utils::getVer()?;
-        if let Some(v) = DlMgr::extractVersionInfo(&verList, ver) {
-            break v;
-        }
-        println!("Invalid version.");
-    };
+    let url = utils::getVer(&verList)?;
 
     utils::makeFolders().await?;
     println!("URL: {}",url);
-    DlMgr::getAndHandleInfo(&client, url).await?;
+    DlMgr::getAndHandleInfo(client, url).await?;
     launchGame(getMcClient().unwrap())?;
     Ok(())
 }
@@ -87,19 +73,17 @@ fn launchGame(clientName:String)->anyhow::Result<()> {
     let game_dir = current_dir.join("MC");
     let assets_dir = current_dir.join("assets");
 
-    const LAUNCHER_BRAND: &str = "McClientMgr";
-
     let status = Command::new("java")
         .args([
             // memory / JVM tuning
-            "-Xms2G",
-            "-Xmx4G",
             "--enable-native-access=ALL-UNNAMED",
             "-XX:+UseCompactObjectHeaders",
             "-XX:+AlwaysPreTouch",
             "-XX:+UseStringDeduplication",
             "-XX:+UseZGC",
             "-XX:StackShadowPages=32",
+            "-XX:ErgoHeapSizeLimit=4G",
+            "-XX:MaxRAMPercentage=25",
             "-XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump",
             "-Xss1M",
             "--add-exports",
@@ -111,7 +95,7 @@ fn launchGame(clientName:String)->anyhow::Result<()> {
             format!("-Djna.tmpdir={}", natives.join("jna").display()),
             format!("-Dorg.lwjgl.system.SharedLibraryExtractPath={}", natives.join("lwjgl").display()),
             format!("-Dio.netty.native.workdir={}", natives.join("netty").display()),
-            format!("-Dminecraft.launcher.brand={}", LAUNCHER_BRAND),
+            format!("-Dminecraft.launcher.brand={}", NAME),
             format!("-Dminecraft.launcher.version={}", VERSION)
         ])
         .args(["-cp", &class_path])
@@ -119,10 +103,10 @@ fn launchGame(clientName:String)->anyhow::Result<()> {
         .args([
             // identity args
             "--uuid", &Uuid::new_v4().to_string(),
-            "--clientId", LAUNCHER_BRAND,
-            "--xuid", LAUNCHER_BRAND,
+            "--clientId", NAME,
+            "--xuid", NAME,
             "--versionType", "release",
-            "--accessToken", LAUNCHER_BRAND,
+            "--accessToken", NAME,
         ])
         .arg("--gameDir").arg(game_dir)
         .arg("--assetsDir").arg(assets_dir)

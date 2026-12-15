@@ -18,8 +18,8 @@
     along with this program. If not, see <https://www.gnu.org/licenses/>.
 */
 
-use crate::DlMgr::dlFile;
-use crate::FileType;
+use crate::DlMgr;
+use crate::DlMgr::{DlHandles, FileType, dlFile};
 use anyhow::Result;
 use indicatif::ProgressBar;
 use reqwest::Client;
@@ -28,7 +28,6 @@ use std::io::{Write, stdin, stdout};
 use std::sync::Arc;
 use std::{env, fs};
 use tokio::sync::Semaphore;
-use tokio::task::JoinHandle;
 
 pub async fn makeFolders() -> Result<()> {
     tokio::task::spawn_blocking(|| {
@@ -45,7 +44,7 @@ pub async fn makeFolders() -> Result<()> {
     }).await?
 }
 
-pub async fn getAssets(client: Client, downloaders: &mut Vec<JoinHandle<Result<()>>>, semaphore: Arc<Semaphore>, pb: ProgressBar) -> Result<()> {
+pub async fn getAssets(client: &Client, downloaders: &mut DlHandles, semaphore: &Arc<Semaphore>, pb: &ProgressBar) -> Result<()> {
     let entry = tokio::fs::read_dir("assets/indexes/").await?.next_entry().await?.unwrap();
     let ass = tokio::fs::read_to_string(entry.path()).await?;
 
@@ -55,7 +54,7 @@ pub async fn getAssets(client: Client, downloaders: &mut Vec<JoinHandle<Result<(
     let total_assets_size: u64 = objs.values().map(|obj| obj["size"].as_u64().unwrap_or(0)).sum();
     pb.inc_length(total_assets_size);
 
-    for (_, obj) in objs {
+    for obj in objs.values() {
         let obj_hash = obj["hash"].as_str().unwrap();
         let url = format!("https://resources.download.minecraft.net/{}/{}", &obj_hash[..2], obj_hash);
         downloaders.push(tokio::spawn(dlFile(client.clone(), url, FileType::Asset, semaphore.clone(), pb.clone())))
@@ -63,32 +62,33 @@ pub async fn getAssets(client: Client, downloaders: &mut Vec<JoinHandle<Result<(
     Ok(())
 }
 
-pub fn getVer()->Result<String> {
-    let mut input;
+pub fn getVer(verList: &Value)->Result<String> {
     loop {
         print!("Version to download (latest): ");
         stdout().flush()?;
-        input = String::new();
+        let mut input = String::new();
         stdin().read_line(&mut input)?;
         input = input.trim().to_string();
-        if input.bytes().all(|b| matches!(b, b'0'..=b'9' | b'.' | b'-' | b'a'..=b'z' | b'A'..=b'Z')) {
-            break
+        if !input.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-') {
+            println!("Invalid character!");
+            continue;
         }
-        println!("Invalid character!");
+
+        println!("Getting version information...");
+        if let Some(v) = DlMgr::extractVersionInfo(verList, input) {
+            break Ok(v);
+        }
+        println!("Invalid version.");
     }
-    println!("Getting version information...");
-    Ok(input)
 }
 
-pub fn getLibraries(client: Client, downloaders: &mut Vec<JoinHandle<Result<()>>>, semaphore: Arc<Semaphore>, pb: ProgressBar, json: &Value) {
+pub fn getLibraries(client: &Client, downloaders: &mut DlHandles, semaphore: &Arc<Semaphore>, pb: &ProgressBar, json: &Value) {
     let libraries = json["libraries"].as_array().unwrap();
 
     for lib in libraries {
-        let url = lib["downloads"]["artifact"]["url"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let libSize = lib["downloads"]["artifact"]["size"].as_u64().unwrap_or(0);
+        let art = &lib["downloads"]["artifact"];
+        let url = art["url"].as_str().unwrap().to_string();
+        let libSize = art["size"].as_u64().unwrap_or(0);
 
         if let Some(rules) = lib["rules"].as_array() {
             let skip = rules.iter().any(|rule| {
